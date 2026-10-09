@@ -12,6 +12,7 @@ import com.manacommunity.common.exception.UnauthorizedActionException;
 import com.manacommunity.api.model.*;
 import com.manacommunity.api.repository.*;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -25,6 +26,7 @@ import java.util.regex.Pattern;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class FeedService {
 
     private final PostRepository postRepository;
@@ -37,6 +39,7 @@ public class FeedService {
     private final PostHashtagRepository postHashtagRepository;
     private final HashtagRepository hashtagRepository;
     private final CommunityLeaderRepository communityLeaderRepository;
+    private final ModerationService moderationService;
 
     private static final Pattern HASHTAG_PATTERN = Pattern.compile("#(\\w+)");
 
@@ -124,12 +127,19 @@ public class FeedService {
             priority = PostPriority.EMERGENCY;
         }
 
+        String initialImageUrl = request.imageUrl();
+        if (initialImageUrl == null && request.mediaUrls() != null && !request.mediaUrls().isEmpty()) {
+            initialImageUrl = request.mediaUrls().get(0);
+        }
+
+        String modStatus = moderationService.evaluateContent(request.content(), request.title());
+
         Post.PostBuilder builder = Post.builder()
                 .user(currentUser)
                 .community(currentUser.getCommunity())
                 .content(request.content())
                 .title(request.title())
-                .imageUrl(request.imageUrl())
+                .imageUrl(initialImageUrl)
                 .official(isOfficial)
                 .postType(type)
                 .visibility(visibility)
@@ -152,7 +162,8 @@ public class FeedService {
                 .category(request.category())
                 .status(request.status())
                 .rating(request.rating())
-                .metadata(request.metadata());
+                .metadata(request.metadata())
+                .moderationStatus(modStatus);
 
         if (request.groupId() != null) {
             builder.group(CommunityGroup.builder().id(request.groupId()).build());
@@ -161,8 +172,9 @@ public class FeedService {
         Post post = builder.build();
         Post savedPost = postRepository.save(post);
 
+        // Process mediaAttachments
+        int order = 0;
         if (request.mediaAttachments() != null && !request.mediaAttachments().isEmpty()) {
-            int order = 0;
             for (PostRequest.MediaAttachment ma : request.mediaAttachments()) {
                 PostMedia media = PostMedia.builder()
                         .post(savedPost)
@@ -173,12 +185,60 @@ public class FeedService {
                         .sortOrder(ma.sortOrder() != null ? ma.sortOrder() : order++)
                         .build();
                 postMediaRepository.save(media);
+                if (savedPost.getMedia() != null) {
+                    savedPost.getMedia().add(media);
+                }
+            }
+        }
+
+        // Process simple mediaUrls array
+        if (request.mediaUrls() != null && !request.mediaUrls().isEmpty()) {
+            for (String url : request.mediaUrls()) {
+                if (url != null && !url.isBlank()) {
+                    PostMedia media = PostMedia.builder()
+                            .post(savedPost)
+                            .mediaUrl(url.trim())
+                            .mediaType("IMAGE")
+                            .sortOrder(order++)
+                            .build();
+                    postMediaRepository.save(media);
+                    if (savedPost.getMedia() != null) {
+                        savedPost.getMedia().add(media);
+                    }
+                }
             }
         }
 
         processHashtags(savedPost);
 
         return toPostResponse(savedPost, currentUser.getId());
+    }
+
+    @Transactional
+    public PostResponse addMediaToPost(AppUser currentUser, Long postId, String mediaUrl, String mediaType, String altText) {
+        Post post = postRepository.findById(postId)
+                .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
+        if (!post.getUser().getId().equals(currentUser.getId()) && !isAdminRole(currentUser.getRole())) {
+            throw new UnauthorizedActionException("modify post " + postId);
+        }
+        List<PostMedia> existing = postMediaRepository.findByPostIdOrderBySortOrderAsc(postId);
+        PostMedia media = PostMedia.builder()
+                .post(post)
+                .mediaUrl(mediaUrl)
+                .mediaType(mediaType != null ? mediaType : "IMAGE")
+                .altText(altText)
+                .sortOrder(existing.size())
+                .build();
+        postMediaRepository.save(media);
+        if (post.getMedia() != null) {
+            post.getMedia().add(media);
+        }
+
+        if (post.getImageUrl() == null || post.getImageUrl().isBlank()) {
+            post.setImageUrl(mediaUrl);
+            postRepository.save(post);
+        }
+        return toPostResponse(post, currentUser.getId());
     }
 
     @Transactional
@@ -208,39 +268,6 @@ public class FeedService {
     }
 
     @Transactional
-    public ReactionResponse toggleReaction(AppUser currentUser, Long postId, ReactionType reactionType) {
-        Post post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
-
-        Optional<PostReaction> existing = postReactionRepository.findByPostIdAndUserId(postId, currentUser.getId());
-        if (existing.isPresent()) {
-            PostReaction reaction = existing.get();
-            if (reaction.getReactionType() == reactionType) {
-                postReactionRepository.delete(reaction);
-                post.setLikesCount(Math.max(0, post.getLikesCount() - 1));
-            } else {
-                reaction.setReactionType(reactionType);
-                postReactionRepository.save(reaction);
-            }
-        } else {
-            PostReaction reaction = PostReaction.builder()
-                    .post(post)
-                    .user(currentUser)
-                    .reactionType(reactionType)
-                    .build();
-            postReactionRepository.save(reaction);
-            post.setLikesCount(post.getLikesCount() + 1);
-        }
-        postRepository.save(post);
-
-        Map<String, Long> counts = getReactionCounts(postId);
-        Optional<ReactionType> userReaction = postReactionRepository.findReactionTypeByPostIdAndUserId(postId, currentUser.getId());
-        int total = counts.values().stream().mapToInt(Long::intValue).sum();
-
-        return new ReactionResponse(total, counts, userReaction.orElse(null));
-    }
-
-    @Transactional
     public LikeToggleResponse toggleLike(AppUser currentUser, Long postId) {
         Post post = postRepository.findById(postId)
                 .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
@@ -265,6 +292,38 @@ public class FeedService {
     }
 
     @Transactional
+    public ReactionResponse toggleReaction(AppUser currentUser, Long postId, ReactionType reactionType) {
+        Post post = postRepository.findById(postId)
+                .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
+
+        Optional<PostReaction> existing = postReactionRepository.findByPostIdAndUserId(postId, currentUser.getId());
+        ReactionType activeType = null;
+
+        if (existing.isPresent()) {
+            PostReaction r = existing.get();
+            if (r.getReactionType() == reactionType) {
+                postReactionRepository.delete(r);
+            } else {
+                r.setReactionType(reactionType);
+                postReactionRepository.save(r);
+                activeType = reactionType;
+            }
+        } else {
+            PostReaction nr = PostReaction.builder()
+                    .post(post)
+                    .user(currentUser)
+                    .reactionType(reactionType)
+                    .build();
+            postReactionRepository.save(nr);
+            activeType = reactionType;
+        }
+
+        Map<String, Long> counts = getReactionCounts(postId);
+        int totalReactions = counts.values().stream().mapToInt(Long::intValue).sum();
+        return new ReactionResponse(totalReactions, counts, activeType);
+    }
+
+    @Transactional
     public PostResponse toggleBookmark(AppUser currentUser, Long postId) {
         Post post = postRepository.findById(postId)
                 .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
@@ -274,11 +333,11 @@ public class FeedService {
             postBookmarkRepository.delete(existing.get());
             post.setBookmarksCount(Math.max(0, post.getBookmarksCount() - 1));
         } else {
-            PostBookmark bookmark = PostBookmark.builder()
+            PostBookmark bm = PostBookmark.builder()
                     .post(post)
                     .user(currentUser)
                     .build();
-            postBookmarkRepository.save(bookmark);
+            postBookmarkRepository.save(bm);
             post.setBookmarksCount(post.getBookmarksCount() + 1);
         }
         postRepository.save(post);
@@ -286,67 +345,9 @@ public class FeedService {
     }
 
     @Transactional(readOnly = true)
-    public Page<PostResponse> getBookmarkedPosts(AppUser currentUser, int page, int size) {
-        Pageable pageable = PageRequest.of(page, size);
-        Page<PostBookmark> bookmarks = postBookmarkRepository.findByUserIdOrderByCreatedAtDesc(currentUser.getId(), pageable);
-        return bookmarks.map(bm -> toPostResponse(bm.getPost(), currentUser.getId()));
-    }
-
-    @Transactional
-    public PostResponse voteOnPoll(AppUser currentUser, Long postId, String option) {
-        Post post = postRepository.findById(postId)
-                .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
-
-        if (post.getPostType() != PostType.POLL) {
-            throw new InvalidInputException("This post is not a poll.");
-        }
-
-        if (post.getPollEndDate() != null && LocalDateTime.now().isAfter(post.getPollEndDate())) {
-            throw new InvalidInputException("This poll has ended.");
-        }
-
-        String optionsStr = post.getPollOptions();
-        if (optionsStr == null || option == null) {
-            throw new InvalidInputException("Invalid poll options.");
-        }
-        boolean isValidOption = false;
-        for (String opt : optionsStr.split(",")) {
-            if (opt.trim().equalsIgnoreCase(option.trim())) {
-                isValidOption = true;
-                break;
-            }
-        }
-        if (!isValidOption) {
-            throw new InvalidInputException("Option not found in this poll.");
-        }
-
-        Optional<PollVote> existingVote = pollVoteRepository.findByPostIdAndUserId(postId, currentUser.getId());
-        if (existingVote.isPresent()) {
-            PollVote vote = existingVote.get();
-            vote.setSelectedOption(option);
-            pollVoteRepository.save(vote);
-        } else {
-            PollVote vote = PollVote.builder()
-                    .post(post)
-                    .user(currentUser)
-                    .selectedOption(option)
-                    .build();
-            pollVoteRepository.save(vote);
-        }
-
-        return toPostResponse(post, currentUser.getId());
-    }
-
-    @Transactional(readOnly = true)
     public List<CommentResponse> getComments(Long postId) {
-        if (!postRepository.existsById(postId)) {
-            throw new ResourceNotFoundException("Post", postId);
-        }
-        List<PostComment> allComments = postCommentRepository.findByPostIdAndDeletedFalseOrderByCreatedAtAsc(postId);
-
-        List<PostComment> topLevel = allComments.stream()
-                .filter(c -> c.getParent() == null)
-                .toList();
+        List<PostComment> rootComments = postCommentRepository.findRootCommentsByPostId(postId);
+        List<PostComment> allComments = postCommentRepository.findAllByPostId(postId);
 
         Map<Long, List<PostComment>> repliesMap = new HashMap<>();
         for (PostComment c : allComments) {
@@ -355,7 +356,7 @@ public class FeedService {
             }
         }
 
-        return topLevel.stream()
+        return rootComments.stream()
                 .map(c -> toCommentResponseWithReplies(c, repliesMap))
                 .toList();
     }
@@ -372,17 +373,19 @@ public class FeedService {
 
         if (request.parentId() != null) {
             PostComment parent = postCommentRepository.findById(request.parentId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Comment", request.parentId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Parent Comment", request.parentId()));
             builder.parent(parent);
             parent.setRepliesCount(parent.getRepliesCount() + 1);
             postCommentRepository.save(parent);
         }
 
-        PostComment savedComment = postCommentRepository.save(builder.build());
+        PostComment comment = builder.build();
+        PostComment saved = postCommentRepository.save(comment);
+
         post.setCommentsCount(post.getCommentsCount() + 1);
         postRepository.save(post);
 
-        return toCommentResponse(savedComment);
+        return toCommentResponse(saved);
     }
 
     @Transactional
@@ -391,28 +394,32 @@ public class FeedService {
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", commentId));
 
         boolean isAdmin = isAdminRole(currentUser.getRole());
-        boolean isCommentAuthor = comment.getUser().getId().equals(currentUser.getId());
-        boolean isPostAuthor = comment.getPost().getUser().getId().equals(currentUser.getId());
-
-        if (!isCommentAuthor && !isPostAuthor && !isAdmin) {
+        if (!comment.getUser().getId().equals(currentUser.getId()) && !isAdmin) {
             throw new UnauthorizedActionException("delete comment " + commentId);
         }
 
         Post post = comment.getPost();
-        comment.setDeleted(true);
-        postCommentRepository.save(comment);
         post.setCommentsCount(Math.max(0, post.getCommentsCount() - 1));
         postRepository.save(post);
+
+        if (comment.getParent() != null) {
+            PostComment parent = comment.getParent();
+            parent.setRepliesCount(Math.max(0, parent.getRepliesCount() - 1));
+            postCommentRepository.save(parent);
+        }
+
+        postCommentRepository.delete(comment);
     }
 
     @Transactional
     public CommentResponse pinComment(AppUser currentUser, Long commentId) {
         PostComment comment = postCommentRepository.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", commentId));
-        boolean isPostAuthor = comment.getPost().getUser().getId().equals(currentUser.getId());
-        if (!isPostAuthor && !isAdminRole(currentUser.getRole())) {
-            throw new UnauthorizedActionException("pin comment " + commentId);
+
+        if (!comment.getPost().getUser().getId().equals(currentUser.getId()) && !isAdminRole(currentUser.getRole())) {
+            throw new UnauthorizedActionException("pin comment on post " + comment.getPost().getId());
         }
+
         comment.setPinned(!comment.isPinned());
         postCommentRepository.save(comment);
         return toCommentResponse(comment);
@@ -422,13 +429,44 @@ public class FeedService {
     public CommentResponse markAcceptedAnswer(AppUser currentUser, Long commentId) {
         PostComment comment = postCommentRepository.findById(commentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Comment", commentId));
-        boolean isPostAuthor = comment.getPost().getUser().getId().equals(currentUser.getId());
-        if (!isPostAuthor && !isAdminRole(currentUser.getRole())) {
-            throw new UnauthorizedActionException("mark accepted answer " + commentId);
+
+        if (!comment.getPost().getUser().getId().equals(currentUser.getId())) {
+            throw new UnauthorizedActionException("mark accepted answer on post " + comment.getPost().getId());
         }
+
         comment.setAcceptedAnswer(!comment.isAcceptedAnswer());
         postCommentRepository.save(comment);
         return toCommentResponse(comment);
+    }
+
+    @Transactional
+    public PostResponse voteOnPoll(AppUser currentUser, Long postId, String option) {
+        Post post = postRepository.findById(postId)
+                .orElseThrow(() -> new ResourceNotFoundException("Post", postId));
+
+        if (post.getPostType() != PostType.POLL) {
+            throw new InvalidInputException("Post is not a poll.");
+        }
+
+        if (post.getPollEndDate() != null && post.getPollEndDate().isBefore(LocalDateTime.now())) {
+            throw new InvalidInputException("Poll has ended.");
+        }
+
+        Optional<PollVote> existing = pollVoteRepository.findByPostIdAndUserId(postId, currentUser.getId());
+        if (existing.isPresent()) {
+            PollVote pv = existing.get();
+            pv.setSelectedOption(option);
+            pollVoteRepository.save(pv);
+        } else {
+            PollVote pv = PollVote.builder()
+                    .post(post)
+                    .user(currentUser)
+                    .selectedOption(option)
+                    .build();
+            pollVoteRepository.save(pv);
+        }
+
+        return toPostResponse(post, currentUser.getId());
     }
 
     @Transactional(readOnly = true)
@@ -441,30 +479,34 @@ public class FeedService {
         return posts.map(post -> toPostResponse(post, currentUser.getId()));
     }
 
-    private void processHashtags(Post post) {
-        String content = post.getContent();
-        if (content == null) return;
+    @Transactional(readOnly = true)
+    public Page<PostResponse> getBookmarkedPosts(AppUser currentUser, int page, int size) {
+        Pageable pageable = PageRequest.of(page, size);
+        Page<Post> posts = postRepository.findBookmarkedByUser(currentUser.getId(), pageable);
+        return posts.map(post -> toPostResponse(post, currentUser.getId()));
+    }
 
-        Matcher matcher = HASHTAG_PATTERN.matcher(content);
-        Set<String> tags = new LinkedHashSet<>();
-        while (matcher.find()) {
-            tags.add(matcher.group(1).toLowerCase());
+    private void processHashtags(Post post) {
+        String text = (post.getContent() != null ? post.getContent() : "") + " " +
+                      (post.getTitle() != null ? post.getTitle() : "");
+        Matcher m = HASHTAG_PATTERN.matcher(text);
+        Set<String> foundTags = new HashSet<>();
+        while (m.find()) {
+            foundTags.add(m.group(1).toLowerCase());
         }
 
-        if (tags.isEmpty()) return;
-
         StringBuilder hashtagStr = new StringBuilder();
-        for (String tag : tags) {
+        for (String tag : foundTags) {
             Hashtag hashtag = hashtagRepository.findByNameAndCommunityId(tag, post.getCommunity().getId())
                     .orElseGet(() -> {
-                        Hashtag h = Hashtag.builder()
+                        Hashtag nh = Hashtag.builder()
                                 .name(tag)
                                 .community(post.getCommunity())
+                                .postCount(0)
                                 .build();
-                        return hashtagRepository.save(h);
+                        return hashtagRepository.save(nh);
                     });
             hashtag.setPostCount(hashtag.getPostCount() + 1);
-            hashtag.setLastUsedAt(LocalDateTime.now());
             hashtagRepository.save(hashtag);
 
             PostHashtag ph = PostHashtag.builder()
@@ -533,16 +575,61 @@ public class FeedService {
             }
         }
 
-        List<PostMedia> mediaList = postMediaRepository.findByPostIdOrderBySortOrderAsc(post.getId());
+        List<PostMedia> mediaList = postMediaRepository != null ? postMediaRepository.findByPostIdOrderBySortOrderAsc(post.getId()) : null;
+        if ((mediaList == null || mediaList.isEmpty()) && post.getMedia() != null && !post.getMedia().isEmpty()) {
+            mediaList = post.getMedia();
+        } else if (mediaList == null) {
+            mediaList = Collections.emptyList();
+        }
         List<PostResponse.MediaResponse> mediaResponses = mediaList.stream()
                 .map(m -> new PostResponse.MediaResponse(m.getId(), m.getMediaUrl(), m.getMediaType(),
                         m.getThumbnailUrl(), m.getAltText(), m.getSortOrder()))
                 .toList();
 
+        List<String> mediaUrls = new ArrayList<>(mediaList.stream().map(PostMedia::getMediaUrl).toList());
+        if (mediaUrls.isEmpty() && post.getImageUrl() != null && !post.getImageUrl().isBlank()) {
+            mediaUrls.add(post.getImageUrl());
+        }
+
         PostResponse.GroupSummary groupSummary = null;
         if (post.getGroup() != null) {
             CommunityGroup g = post.getGroup();
             groupSummary = new PostResponse.GroupSummary(g.getId(), g.getName(), g.getSlug(), g.getIconUrl(), g.getGroupType());
+        }
+
+        String authorFlat = author.getFlatNo();
+        if (authorFlat != null && author.getBlock() != null && !authorFlat.contains(author.getBlock())) {
+            authorFlat = author.getBlock() + "-" + authorFlat;
+        }
+        Long communityId = post.getCommunity() != null ? post.getCommunity().getId() : null;
+
+        PollResponse pollResponse = null;
+        if (post.getPostType() == PostType.POLL && optionsList != null) {
+            long totalVotes = pollVotes != null ? pollVotes.values().stream().mapToLong(Long::longValue).sum() : 0L;
+            List<PollResponse.PollOptionDto> optionDtos = new ArrayList<>();
+            long optId = 1L;
+            for (String optText : optionsList) {
+                long count = pollVotes != null ? pollVotes.getOrDefault(optText, 0L) : 0L;
+                optionDtos.add(new PollResponse.PollOptionDto(optId++, optText, count));
+            }
+            Long votedOptId = null;
+            if (userVotedOption != null) {
+                int idx = optionsList.indexOf(userVotedOption);
+                if (idx >= 0) {
+                    votedOptId = (long) (idx + 1);
+                }
+            }
+            boolean isActive = post.getPollEndDate() == null || post.getPollEndDate().isAfter(LocalDateTime.now());
+            pollResponse = new PollResponse(
+                    optionDtos,
+                    votedOptId,
+                    votedOptId != null ? List.of(votedOptId) : List.of(),
+                    totalVotes,
+                    post.getPollEndDate(),
+                    isActive,
+                    false,
+                    post.isPollAnonymous()
+            );
         }
 
         return new PostResponse(
@@ -566,6 +653,9 @@ public class FeedService {
                 initials,
                 mapRole(author),
                 author.getProfilePicUrl(),
+                author.getProfilePicUrl(), // authorPhoto
+                authorFlat,
+                communityId,
                 post.getCreatedAt(),
                 post.getPostType(),
                 post.getVisibility(),
@@ -592,8 +682,10 @@ public class FeedService {
                 post.getRating(),
                 post.getMetadata(),
                 mediaResponses,
+                mediaUrls,
                 groupSummary,
-                post.getModerationStatus()
+                post.getModerationStatus(),
+                pollResponse
         );
     }
 
@@ -609,6 +701,7 @@ public class FeedService {
                 initials,
                 mapRole(author),
                 author.getProfilePicUrl(),
+                author.getProfilePicUrl(), // authorPhoto
                 comment.getCreatedAt(),
                 comment.getParent() != null ? comment.getParent().getId() : null,
                 comment.getLikesCount(),
@@ -636,6 +729,7 @@ public class FeedService {
                 initials,
                 mapRole(author),
                 author.getProfilePicUrl(),
+                author.getProfilePicUrl(), // authorPhoto
                 comment.getCreatedAt(),
                 comment.getParent() != null ? comment.getParent().getId() : null,
                 comment.getLikesCount(),
@@ -677,6 +771,3 @@ public class FeedService {
         return "Verified Member";
     }
 }
-
-
-

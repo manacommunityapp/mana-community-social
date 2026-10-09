@@ -1,5 +1,6 @@
 package com.manacommunity.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.manacommunity.common.enums.*;
 import com.manacommunity.common.enums.PostType;
 import com.manacommunity.common.enums.PostVisibility;
@@ -31,6 +32,9 @@ public record PostResponse(
     String authorAvatar,
     String authorRole,
     String authorProfilePic,
+    @JsonProperty("authorPhoto") String authorPhoto,
+    @JsonProperty("authorFlat") String authorFlat,
+    @JsonProperty("communityId") Long communityId,
     LocalDateTime createdAt,
     PostType postType,
     PostVisibility visibility,
@@ -57,8 +61,10 @@ public record PostResponse(
     Double rating,
     String metadata,
     List<MediaResponse> media,
+    @JsonProperty("mediaUrls") List<String> mediaUrls,
     GroupSummary group,
-    String moderationStatus
+    String moderationStatus,
+    @JsonProperty("poll") PollResponse poll
 ) {
     public record MediaResponse(
         Long id,
@@ -76,6 +82,39 @@ public record PostResponse(
         String iconUrl,
         String groupType
     ) {}
+
+    @JsonProperty("likeCount")
+    public int likeCount() {
+        return likesCount;
+    }
+
+    @JsonProperty("commentCount")
+    public int commentCount() {
+        return commentsCount;
+    }
+
+    @JsonProperty("liked")
+    public boolean liked() {
+        return likedByCurrentUser;
+    }
+
+    @JsonProperty("type")
+    public String type() {
+        if (postType == null) return "post";
+        return switch (postType) {
+            case ANNOUNCEMENT, COMMITTEE_NOTICE, EMERGENCY, MAINTENANCE, COMMUNITY_NEWS -> "announcement";
+            case POLL -> "poll";
+            case EVENT -> "event";
+            case JOB -> "job";
+            case MARKETPLACE, CLASSIFIED, FOOD -> "marketplace";
+            default -> "post";
+        };
+    }
+
+    public List<String> getMediaUrls() { return mediaUrls != null ? mediaUrls : List.of(); }
+    public String getType() { return type(); }
+    public int getLikeCount() { return likesCount; }
+    public int getCommentCount() { return commentsCount; }
+    public boolean isLiked() { return likedByCurrentUser; }
+    public Long getCommunityId() { return communityId; }
 }
-
-

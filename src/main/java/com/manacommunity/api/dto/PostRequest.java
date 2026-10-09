@@ -1,5 +1,6 @@
 package com.manacommunity.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.manacommunity.common.enums.*;
 import com.manacommunity.common.enums.PostType;
 import com.manacommunity.common.enums.PostVisibility;
@@ -36,8 +37,13 @@ public record PostRequest(
     String status,
     Double rating,
     String metadata,
-    List<MediaAttachment> mediaAttachments
+    List<MediaAttachment> mediaAttachments,
+    @JsonProperty("mediaUrls") List<String> mediaUrls
 ) {
+    public PostRequest(String title, String content, PostType type, List<String> mediaUrls) {
+        this(content, title, null, type, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, mediaUrls);
+    }
+
     public record MediaAttachment(
         String mediaUrl,
         String mediaType,
@@ -46,5 +52,3 @@ public record PostRequest(
         Integer sortOrder
     ) {}
 }
-
-
