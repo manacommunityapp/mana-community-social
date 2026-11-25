@@ -10,12 +10,12 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
         "com.manacommunity.common.security"
 })
 @EntityScan(basePackages = {
-        "com.manacommunity.api.model",
+        "com.manacommunity.api",
         "com.manacommunity.common.model",
         "com.manacommunity.common.user.model"
 })
 @EnableJpaRepositories(basePackages = {
-        "com.manacommunity.api.repository",
+        "com.manacommunity.api",
         "com.manacommunity.common.repository",
         "com.manacommunity.common.user.repository"
 })
@@ -25,5 +25,3 @@ public class SocialApplication {
         SpringApplication.run(SocialApplication.class, args);
     }
 }
-
-
