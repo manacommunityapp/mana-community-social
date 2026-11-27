@@ -83,6 +83,10 @@ public class FeedService {
                     communityId,
                     List.of(PostType.ACHIEVEMENT, PostType.APPRECIATION),
                     pageable);
+        } else if ("POLLS".equalsIgnoreCase(type) || "POLL".equalsIgnoreCase(type)) {
+            posts = postRepository.findByCommunityIdAndPostTypeAndDeletedFalseOrderByCreatedAtDesc(communityId, PostType.POLL, pageable);
+        } else if ("COMMUNITY".equalsIgnoreCase(type) || "DISCUSSIONS".equalsIgnoreCase(type) || "POST".equalsIgnoreCase(type)) {
+            posts = postRepository.findByCommunityIdAndPostTypeAndDeletedFalseOrderByCreatedAtDesc(communityId, PostType.GENERAL, pageable);
         } else {
             try {
                 PostType postType = PostType.valueOf(type.toUpperCase());
