@@ -113,6 +113,14 @@ public class FeedService {
         return posts.map(post -> toPostResponse(post, currentUser.getId()));
     }
 
+    @Transactional(readOnly = true)
+    public Page<PostResponse> getInterCommunityFeed(AppUser currentUser, int page, int size) {
+        Pageable pageable = PageRequest.of(page, size);
+        Page<Post> posts = postRepository.findByVisibilityAndDeletedFalseOrderByPinnedDescCreatedAtDesc(
+                PostVisibility.PUBLIC, pageable);
+        return posts.map(post -> toPostResponse(post, currentUser.getId()));
+    }
+
     @Transactional
     public PostResponse createPost(AppUser currentUser, PostRequest request) {
         if (currentUser.getCommunity() == null) {

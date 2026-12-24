@@ -38,6 +38,17 @@ public class FeedController {
         return ResponseEntity.ok(PageResponse.of(response));
     }
 
+    @GetMapping("/inter-community")
+    public ResponseEntity<PageResponse<PostResponse>> getInterCommunityFeed(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size) {
+        AppUser currentUser = loggedInUserService.resolve(principal);
+        int safeSize = Math.min(Math.max(size, 1), 50);
+        Page<PostResponse> response = feedService.getInterCommunityFeed(currentUser, Math.max(page, 0), safeSize);
+        return ResponseEntity.ok(PageResponse.of(response));
+    }
+
     @GetMapping("/{id}")
     public ResponseEntity<PostResponse> getPostById(
             @AuthenticationPrincipal UserPrincipal principal,

@@ -23,6 +23,8 @@ public interface PostRepository extends JpaRepository<Post, Long> {
     Page<Post> findByCommunityIdAndOfficialTrueAndDeletedFalseOrderByCreatedAtDesc(Long communityId, Pageable pageable);
     Page<Post> findByGroupIdAndDeletedFalseOrderByPinnedDescCreatedAtDesc(Long groupId, Pageable pageable);
 
+    Page<Post> findByVisibilityAndDeletedFalseOrderByPinnedDescCreatedAtDesc(PostVisibility visibility, Pageable pageable);
+
     @Query("SELECT p FROM Post p JOIN PostBookmark b ON b.post.id = p.id WHERE b.user.id = :userId AND p.deleted = false ORDER BY b.createdAt DESC")
     Page<Post> findBookmarkedByUser(Long userId, Pageable pageable);
 
