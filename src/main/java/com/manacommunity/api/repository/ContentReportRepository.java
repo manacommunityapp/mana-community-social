@@ -10,4 +10,5 @@ public interface ContentReportRepository extends JpaRepository<ContentReport, Lo
     Page<ContentReport> findByCommunityIdOrderByCreatedAtDesc(Long communityId, Pageable pageable);
     boolean existsByContentTypeAndContentIdAndReportedById(String contentType, Long contentId, Long reportedById);
     long countByCommunityIdAndStatus(Long communityId, String status);
+    long countByContentTypeAndContentId(String contentType, Long contentId);
 }

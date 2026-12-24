@@ -1,9 +1,10 @@
 package com.manacommunity.api.controller;
 
+import com.manacommunity.common.enums.*;
 import com.manacommunity.api.dto.*;
-import com.manacommunity.api.model.ReactionType;
-import com.manacommunity.api.user.model.AppUser;
-import com.manacommunity.api.user.security.UserPrincipal;
+import com.manacommunity.common.enums.ReactionType;
+import com.manacommunity.common.user.model.AppUser;
+import com.manacommunity.common.user.security.UserPrincipal;
 import com.manacommunity.api.service.FeedService;
 import com.manacommunity.api.service.EngagementService;
 import com.manacommunity.api.user.service.LoggedInUserService;
@@ -26,7 +27,7 @@ public class FeedController {
     private final EngagementService engagementService;
 
     @GetMapping
-    public ResponseEntity<Page<PostResponse>> getFeed(
+    public ResponseEntity<PageResponse<PostResponse>> getFeed(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam(required = false) String type,
             @RequestParam(defaultValue = "0") int page,
@@ -34,11 +35,20 @@ public class FeedController {
         AppUser currentUser = loggedInUserService.resolve(principal);
         int safeSize = Math.min(Math.max(size, 1), 50);
         Page<PostResponse> response = feedService.getFeed(currentUser, type, Math.max(page, 0), safeSize);
+        return ResponseEntity.ok(PageResponse.of(response));
+    }
+
+    @GetMapping("/{id}")
+    public ResponseEntity<PostResponse> getPostById(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long id) {
+        AppUser currentUser = loggedInUserService.resolve(principal);
+        PostResponse response = feedService.getPostById(currentUser, id);
         return ResponseEntity.ok(response);
     }
 
     @GetMapping("/group/{groupId}")
-    public ResponseEntity<Page<PostResponse>> getGroupFeed(
+    public ResponseEntity<PageResponse<PostResponse>> getGroupFeed(
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable Long groupId,
             @RequestParam(defaultValue = "0") int page,
@@ -46,28 +56,28 @@ public class FeedController {
         AppUser currentUser = loggedInUserService.resolve(principal);
         int safeSize = Math.min(Math.max(size, 1), 50);
         Page<PostResponse> response = feedService.getGroupFeed(currentUser, groupId, Math.max(page, 0), safeSize);
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(PageResponse.of(response));
     }
 
     @GetMapping("/search")
-    public ResponseEntity<Page<PostResponse>> searchPosts(
+    public ResponseEntity<PageResponse<PostResponse>> searchPosts(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam String q,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
         AppUser currentUser = loggedInUserService.resolve(principal);
         Page<PostResponse> response = feedService.searchPosts(currentUser, q, Math.max(page, 0), Math.min(Math.max(size, 1), 50));
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(PageResponse.of(response));
     }
 
     @GetMapping("/bookmarks")
-    public ResponseEntity<Page<PostResponse>> getBookmarks(
+    public ResponseEntity<PageResponse<PostResponse>> getBookmarks(
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
         AppUser currentUser = loggedInUserService.resolve(principal);
         Page<PostResponse> response = feedService.getBookmarkedPosts(currentUser, Math.max(page, 0), Math.min(Math.max(size, 1), 50));
-        return ResponseEntity.ok(response);
+        return ResponseEntity.ok(PageResponse.of(response));
     }
 
     @PostMapping
@@ -77,6 +87,18 @@ public class FeedController {
         AppUser currentUser = loggedInUserService.resolve(principal);
         PostResponse response = feedService.createPost(currentUser, request);
         engagementService.recordActivity(currentUser, "POST", 10);
+        return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/{id}/media")
+    public ResponseEntity<PostResponse> addMedia(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable Long id,
+            @RequestParam String mediaUrl,
+            @RequestParam(required = false) String mediaType,
+            @RequestParam(required = false) String altText) {
+        AppUser currentUser = loggedInUserService.resolve(principal);
+        PostResponse response = feedService.addMediaToPost(currentUser, id, mediaUrl, mediaType, altText);
         return ResponseEntity.ok(response);
     }
 

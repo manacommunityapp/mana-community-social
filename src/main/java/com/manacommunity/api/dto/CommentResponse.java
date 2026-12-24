@@ -1,5 +1,7 @@
 package com.manacommunity.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -9,9 +11,10 @@ public record CommentResponse(
     String content,
     Long authorId,
     String authorName,
-    String authorAvatar,
+    String authorInitials,
     String authorRole,
     String authorProfilePic,
+    @JsonProperty("authorPhoto") String authorPhoto,
     LocalDateTime createdAt,
     Long parentId,
     int likesCount,
